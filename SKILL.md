@@ -5,7 +5,8 @@ description: |
   "python混淆", "代码保护", "防止反编译", "pyarmor", "nuitka compile",
   "pack executable", "build exe with protection", "pyinstaller obfuscate",
   "protect IP", "source code protection", "prevent decompile", "打包成exe",
-  "生成可执行文件", "代码混淆", "加密打包".
+  "生成可执行文件", "代码混淆", "加密打包", "cython混淆", "Cython混淆打包", "Cython打包", "cython obfuscate", "compile to pyd",
+  "编译成pyd", "pyd混淆", "cython编译", "cython compile", "nuitka打包".
   Handles full workflow: analyze → choose obfuscation strategy → obfuscate →
   convert icon → generate spec → package → verify. Supports Windows/macOS/Linux,
   multiple obfuscation tools (PyArmor default/rft/bcc, Nuitka, Cython partial),
@@ -23,6 +24,18 @@ metadata:
 This skill runs a **deterministic pipeline**. Do NOT skip steps or reorder them.
 Every decision is driven by script output — never guess or infer from code.
 
+### MANDATORY EXECUTION RULES
+
+1. **EXECUTE scripts, do NOT just read them.** Every `python ${SKILL_ROOT}/scripts/...` command
+   MUST be run in a terminal. Reading the script source code is NOT a substitute for execution.
+2. **Target project identification:** `<PROJECT_DIR>` is the user's project directory (the folder
+   they want to package), which is NEVER the skill directory itself. If unclear, ask the user
+   which directory contains their project.
+3. **Scope exclusion:** NEVER include the skill's own directory (`${SKILL_ROOT}` or any path
+   containing `python-packager/scripts`, `.claude/skills`, `.agents/skills`) in the obfuscation
+   or packaging scope. These are tooling files, not user code.
+
+
 **Pipeline (always in this order):**
 ```
 check_deps → analyze_project → choose_packages
@@ -33,8 +46,11 @@ check_deps → analyze_project → choose_packages
 ```
 PyArmor:  [convert_icon] → obfuscate_pyarmor → generate_spec → build → verify
 Nuitka:   [convert_icon] → obfuscate_nuitka (produces exe directly) → verify
-Cython:   [convert_icon] → obfuscate_cython → generate_spec → build → verify
+Cython:   [convert_icon] → obfuscate_cython (produces .pyd/.so) → generate_spec → build → verify
 ```
+
+**Cython reminder:** obfuscate_cython only produces .pyd/.so modules. You MUST still
+run generate_spec.py and build.py to produce the final executable.
 
 The variable `${SKILL_ROOT}` refers to the directory containing this SKILL.md file.
 
@@ -43,17 +59,23 @@ The variable `${SKILL_ROOT}` refers to the directory containing this SKILL.md fi
 ## Step 0: Check Dependencies
 
 ```bash
-python ${SKILL_ROOT}/scripts/check_deps.py
+python ${SKILL_ROOT}/scripts/check_deps.py [--strategy <pyarmor|nuitka|cython_partial>]
 ```
+
+If the user has already specified a strategy (e.g. "用Cython混淆" or "nuitka打包"),
+pass `--strategy` so that C/C++ environment is checked as a **required** dependency.
 
 Read the JSON output. If `ready` is false or `missing_required` is non-empty:
 - Show the user what needs to be installed
+- If `cpp_environment` is in `missing_required`, show `cpp_environment.missing` list
+  and `cpp_environment.install_instructions` — these are specific actionable steps
 - Show `install_hints` from output
 - Ask user to confirm before installing
 - Do NOT proceed until all required tools are installed
 
 Required tools: `pyinstaller`, `pillow`
 Optional by strategy: `pyarmor`, `nuitka`, `cython`
+**Required when strategy is nuitka or cython_partial:** C/C++ compiler + Python dev headers
 
 ---
 
@@ -197,6 +219,10 @@ python ${SKILL_ROOT}/scripts/verify_build.py \
 ```
 
 ### Cython partial mode
+
+**Cython compiles .py files into .pyd (Windows) or .so (Linux/macOS) binary extensions.**
+This is the ONLY strategy where the output contains compiled binary modules (.pyd/.so).
+
 ```bash
 python ${SKILL_ROOT}/scripts/obfuscate_cython.py \
   --project-dir <PROJECT_DIR> \
@@ -204,7 +230,17 @@ python ${SKILL_ROOT}/scripts/obfuscate_cython.py \
   --output ./cython_build
 ```
 
-After Cython mode, use the cython_build output as `--source-dir` in Step 5.
+**EXECUTE this command in a terminal.** Do NOT just read the script file.
+
+Check output JSON:
+- `status` must be `ok`
+- `compiled_modules` list must be non-empty (these are the generated .pyd/.so files)
+- If `status` is not `ok`, check `error` field and fix before proceeding
+
+After Cython mode succeeds:
+1. Verify .pyd/.so files exist in `./cython_build/`
+2. Use `./cython_build` as `--source-dir` in Step 5 (generate_spec)
+3. Then proceed to Step 6 (build.py) — **do NOT skip the build step**
 
 ---
 
@@ -234,11 +270,16 @@ Pass resource directories from Step 1.5 as `--add-data` entries.
 
 ## Step 6: Build (PyArmor / Cython path — skip for Nuitka)
 
+**This step is MANDATORY for both PyArmor and Cython strategies. Do NOT skip it.**
+
 ```bash
 python ${SKILL_ROOT}/scripts/build.py \
   --spec ./build.spec \
   --clean
 ```
+
+**EXECUTE this command in a terminal.** The build produces the final .exe (or binary).
+Without this step, the user gets no executable — just obfuscated source or .pyd files.
 
 If build fails, read `error_type` from JSON output and follow the fix:
 
